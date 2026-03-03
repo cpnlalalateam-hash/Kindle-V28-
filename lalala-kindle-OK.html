@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Kindle Master Engine V28 (Full Fix)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        body { background-color: #f4f4f4; color: #333; margin: 0; font-family: "MS Mincho", serif; display: flex; height: 100vh; overflow: hidden; }
+        .editor-side { width: 35%; padding: 20px; display: flex; flex-direction: column; border-right: 2px solid #ccc; background-color: #1a1a1a; color: #fff; box-sizing: border-box; }
+        .control-panel { background: #2c3e50; padding: 15px; border-radius: 8px; margin-bottom: 10px; }
+        .btn-export { background: #27ae60; color: white; padding: 18px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; width: 100%; margin-top: 5px; font-size: 16px; box-shadow: 0 4px #1e8449; }
+        label { font-size: 11px; color: #bdc3c7; margin-bottom: 5px; display: block; }
+        input[type="text"], textarea { background: #222; color: #eee; border: 1px solid #444; padding: 12px; font-size: 16px; border-radius: 8px; resize: none; line-height: 1.6; width: 100%; box-sizing: border-box; margin-bottom: 10px; }
+        textarea { flex: 1; }
+        .preview-side { width: 65%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: #ddd; }
+        .phone-frame { width: 320px; height: 569px; background: #fff; border-radius: 30px; border: 10px solid #333; position: relative; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+        #book-viewport { height: 100%; position: absolute; top: 0; right: 0; display: flex; flex-direction: row-reverse; transition: transform 0.3s ease-out; transform: translateX(0); }
+        #preview-cover-page { width: 320px; height: 100%; flex-shrink: 0; position: relative; background: #000; overflow: hidden; }
+        #preview-cover-image { width: 100%; height: 100%; object-fit: cover; opacity: 0.7; }
+        #preview-cover-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: space-between; align-items: center; color: #fff; padding: 50px 20px; box-sizing: border-box; text-shadow: 2px 2px 10px rgba(0,0,0,1); z-index: 10; }
+        .preview-title { font-size: 2.0em; font-weight: bold; text-align: center; }
+        .preview-abstract { font-size: 0.9em; line-height: 1.6; text-align: center; white-space: pre-wrap; }
+        #book-content { height: 100%; padding: 40px 20px; box-sizing: border-box; writing-mode: vertical-rl; text-orientation: upright; color: #333; font-family: "MS Mincho", serif; column-width: 280px; column-gap: 40px; column-fill: auto; font-size: 18px; line-height: 2.2; white-space: pre-wrap; background: #fff; }
+        .tcy { text-combine-upright: all; }
+        .nav-controls { margin-top: 15px; display: flex; align-items: center; gap: 30px; }
+        .nav-btn { background: #e74c3c; color: white; border: none; padding: 10px 20px; border-radius: 30px; cursor: pointer; font-weight: bold; }
+        #page-display { color: #555; font-family: monospace; font-weight: bold; }
+    </style>
+</head>
+<body>
+<div class="editor-side">
+    <h2 style="color:#27ae60; margin: 0 0 10px 0;">Kindle Master V28</h2>
+    <div class="control-panel">
+        <label>▼ １．表紙写真を選択</label>
+        <input type="file" id="cover-upload" accept="image/*" style="font-size:11px; margin-bottom:10px;">
+        <button class="btn-export" onclick="exportWord()">【ワード原稿（全部入り）を保存】</button>
+    </div>
+    <label>▼ ２．タイトル（写真の上）</label>
+    <input type="text" id="title-input" placeholder="物語の題名">
+    <label>▼ ３．あらすじ（写真の下）</label>
+    <textarea id="abstract-input" placeholder="紹介文" style="height: 80px; flex: none;"></textarea>
+    <label>▼ ４．本文（エピソード全話）</label>
+    <textarea id="input" placeholder="ここに本文を貼り付けてください"></textarea>
+</div>
+<div class="preview-side">
+    <div class="phone-frame">
+        <div id="book-viewport">
+            <div id="preview-cover-page">
+                <img id="preview-cover-image" src="" style="display:none;">
+                <div id="preview-cover-overlay">
+                    <div id="preview-title" class="preview-title"></div>
+                    <div id="preview-abstract" class="preview-abstract"></div>
+                </div>
+            </div>
+            <div id="book-content"></div>
+        </div>
+    </div>
+    <div class="nav-controls">
+        <button class="nav-btn" id="btn-next">← 次へ</button>
+        <span id="page-display">1 / 1</span>
+        <button class="nav-btn" id="btn-prev">前へ →</button>
+    </div>
+</div>
+<script>
+    const input = document.getElementById('input');
+    const abstractInput = document.getElementById('abstract-input');
+    const titleInput = document.getElementById('title-input');
+    const coverUpload = document.getElementById('cover-upload');
+    const viewport = document.getElementById('book-viewport');
+    const content = document.getElementById('book-content');
+    const previewTitle = document.getElementById('preview-title');
+    const previewAbstract = document.getElementById('preview-abstract');
+    const previewCoverImage = document.getElementById('preview-cover-image');
+    let currentIdx = 0, totalPages = 1;
+
+    function toFullWidth(str) {
+        return str.replace(/[A-Za-z0-9]/g, s => String.fromCharCode(s.charCodeAt(0) + 0xFEE0));
+    }
+
+    coverUpload.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = (f) => {
+                previewCoverImage.src = f.target.result;
+                previewCoverImage.style.display = 'block';
+                update();
+            };
+            reader.readAsDataURL(file);
+        }
+    });
+
+    function update() {
+        let rawText = input.value.replace(/([、。])\s+/g, '$1');
+        let title = toFullWidth(titleInput.value);
+        let abstract = toFullWidth(abstractInput.value);
+        
+        let lines = rawText.split('\n').map(l => (l.length > 0 && !/^[ 　「『（(（〔［【]/.test(l)) ? "　" + l : l);
+        let formatted = lines.join('\n').replace(/…/g, "……").replace(/―/g, "──").replace(/([０-９]{1,2})/g, '<span class="tcy">$1</span>');
+        
+        previewTitle.innerText = title;
+        previewAbstract.innerText = abstract;
+        content.innerHTML = formatted;
+
+        setTimeout(() => {
+            totalPages = 1 + (Math.ceil(content.scrollWidth / 320) || 0);
+            renderPage();
+        }, 100);
+    }
+
+    function renderPage() {
+        viewport.style.transform = `translateX(${currentIdx * 320}px)`;
+        document.getElementById('page-display').innerText = `${currentIdx + 1} / ${totalPages}`;
+        document.getElementById('btn-prev').disabled = (currentIdx === 0);
+        document.getElementById('btn-next').disabled = (currentIdx >= totalPages - 1);
+    }
+
+    document.getElementById('btn-next').addEventListener('click', () => { currentIdx++; renderPage(); });
+    document.getElementById('btn-prev').addEventListener('click', () => { if(currentIdx > 0) { currentIdx--; renderPage(); } });
+    
+    // 【修正】入力時にページリセットしない
+    [input, abstractInput, titleInput].forEach(el => el.addEventListener('input', update));
+    window.onload = update;
+
+    async function exportWord() {
+        const zip = new JSZip();
+        const title = toFullWidth(titleInput.value || "無題");
+        const abstract = toFullWidth(abstractInput.value);
+        const bodyLines = input.value.split('\n');
+
+        zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
+        zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+
+        let coverXml = `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="48"/><w:rFonts w:eastAsia="MS Mincho"/></w:rPr><w:t>${title}</w:t></w:r></w:p>`;
+        coverXml += `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/><w:rFonts w:eastAsia="MS Mincho"/></w:rPr><w:t>${abstract}</w:t></w:r></w:p>`;
+        coverXml += `<w:p><w:r><w:br w:type="page"/></w:r></w:p>`;
+
+        let bodyXml = "";
+        bodyLines.forEach(l => {
+            let line = (l.length > 0 && !/^[ 　「『（(（〔［【]/.test(l)) ? "　" + l : l;
+            bodyXml += `<w:p><w:r><w:rPr><w:sz w:val="22"/><w:rFonts w:eastAsia="MS Mincho"/></w:rPr><w:t>${toFullWidth(line).replace(/…/g, "……")}</w:t></w:r></w:p>`;
+        });
+
+        const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${coverXml}${bodyXml}<w:sectPr><w:textDirection w:val="tbRl"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`;
+        zip.file("word/document.xml", docXml);
+
+        const blob = await zip.generateAsync({type: "blob"});
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = `${title}.docx`;
+        link.click();
+    }
+</script>
+</body>
+</html>
